@@ -31,6 +31,9 @@
           <span data-i18n="tab.audit">Audit</span>
           <span id="audit-issues-badge" class="badge badge-warn hidden">0</span>
         </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="storage">
+          <span data-i18n="tab.storage">Storage</span>
+        </button>
         <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="snippets">
           <span data-i18n="tab.snippets">Snippets</span>
           <span id="snippets-count-badge" class="badge badge-neutral hidden">0</span>
@@ -73,6 +76,9 @@
             <button type="button" class="btn btn-chip btn-chip-danger" data-preset="explain-console" data-i18n="chat.preset.explainConsole" data-i18n-title="chat.preset.explainConsoleTitle">
               Explain Console Errors
             </button>
+            <button type="button" class="btn btn-chip btn-chip-green" data-preset="test-cases" data-i18n="chat.preset.testCases" data-i18n-title="chat.preset.testCasesTitle">
+              Test Cases / Checklist
+            </button>
           </div>
           <div class="toolbar-group">
             <button type="button" id="btn-clear-chat" class="btn btn-ghost" data-i18n="chat.clear" data-i18n-title="chat.clearTitle">
@@ -86,6 +92,7 @@
             <input type="checkbox" id="chk-attach-el" />
             <span data-i18n="ctx.attachEl">Attach $0</span>
           </label>
+          <button type="button" id="btn-pick-el" class="btn btn-secondary btn-xs btn-pick-trigger" data-i18n="ctx.pickEl" data-i18n-title="ctx.pickElTitle">Pick</button>
           <span id="ctx-el-preview" class="ctx-pill hidden"></span>
           <button type="button" id="btn-refresh-el" class="btn-icon" data-i18n-title="ctx.refreshElTitle">&#8635;</button>
 
@@ -277,7 +284,103 @@
         </div>
       </section>
 
-      <!-- TAB 5: SNIPPETS -->
+      <!-- TAB 5: STORAGE & QA DATA -->
+      <section id="tab-storage" class="tab-panel" role="tabpanel">
+        <div class="subtoolbar">
+          <div class="toolbar-group">
+            <div class="subview-switch" role="group">
+              <button type="button" class="subview-btn active" data-storage-view="inspector" data-i18n="st.sub.inspector">
+                Storage Inspector
+              </button>
+              <button type="button" class="subview-btn" data-storage-view="testdata" data-i18n="st.sub.testdata">
+                Test Data &amp; Payloads
+              </button>
+            </div>
+          </div>
+          <div class="toolbar-group">
+            <span id="storage-origin-label" class="muted-text"></span>
+          </div>
+        </div>
+
+        <!-- Sub-view A: Storage Inspector -->
+        <div id="storage-view-inspector" class="storage-subview active">
+          <div class="subtoolbar context-bar">
+            <div class="toolbar-group">
+              <select id="storage-type-select" class="select-compact">
+                <option value="localStorage" data-i18n="st.type.local">localStorage</option>
+                <option value="sessionStorage" data-i18n="st.type.session">sessionStorage</option>
+                <option value="cookies" data-i18n="st.type.cookies">Cookies</option>
+              </select>
+              <input
+                type="search"
+                id="storage-filter"
+                class="input-compact"
+                data-i18n-placeholder="st.filterPlaceholder"
+                placeholder="Filter key or value..."
+              />
+              <span id="storage-count" class="muted-text">0 items</span>
+            </div>
+            <div class="toolbar-group">
+              <button type="button" id="btn-storage-refresh" class="btn btn-ghost btn-xs" data-i18n="st.refresh">Refresh</button>
+              <button type="button" id="btn-storage-add" class="btn btn-primary btn-xs" data-i18n="st.addBtn">+ Add / Set</button>
+              <button type="button" id="btn-storage-analyze" class="btn btn-secondary btn-xs" data-i18n="st.analyzeBtn">Analyze with AI</button>
+              <button type="button" id="btn-storage-clear" class="btn btn-danger btn-xs" data-i18n="st.clearAll">Clear All</button>
+            </div>
+          </div>
+
+          <form id="storage-edit-form" class="snippet-editor hidden" autocomplete="off">
+            <div class="replay-grid">
+              <div class="form-row">
+                <label for="storage-key-input" data-i18n="st.keyLabel">Key</label>
+                <input type="text" id="storage-key-input" required />
+              </div>
+              <div class="form-row">
+                <label for="storage-value-input" data-i18n="st.valueLabel">Value</label>
+                <input type="text" id="storage-value-input" />
+              </div>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary btn-xs" data-i18n="st.saveItem">Save</button>
+              <button type="button" id="btn-storage-cancel" class="btn btn-ghost btn-xs" data-i18n="st.cancelItem">Cancel</button>
+            </div>
+          </form>
+
+          <div class="network-table-wrap">
+            <table class="network-table">
+              <thead>
+                <tr>
+                  <th class="col-st-key" data-i18n="st.col.key">Key</th>
+                  <th class="col-st-val" data-i18n="st.col.value">Value</th>
+                  <th class="col-st-action" data-i18n="st.col.action">Action</th>
+                </tr>
+              </thead>
+              <tbody id="storage-tbody"></tbody>
+            </table>
+            <div id="storage-empty" class="empty-state hidden">
+              <div class="empty-title" data-i18n="st.emptyTitle">No entries found</div>
+              <p class="empty-desc" data-i18n="st.emptyDesc">
+                This storage is empty (or no keys match your filter). Click "+ Add / Set" to add a key or feature flag.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sub-view B: QA Test Data & Negative Payloads -->
+        <div id="storage-view-testdata" class="storage-subview">
+          <div class="subtoolbar context-bar">
+            <span class="muted-text" data-i18n="qa.fillHint">
+              Tip: Click "Fill $0" to insert a value into the input selected in Elements ($0) or currently focused on the page.
+            </span>
+            <div class="toolbar-group">
+              <button type="button" id="btn-qa-pick-el" class="btn btn-secondary btn-xs btn-pick-trigger" data-i18n="ctx.pickEl" data-i18n-title="ctx.pickElTitle">Pick</button>
+              <button type="button" id="btn-qa-regen" class="btn btn-secondary btn-xs" data-i18n="qa.regenBtn">Regenerate Data</button>
+            </div>
+          </div>
+          <div id="qa-data-container" class="qa-data-container"></div>
+        </div>
+      </section>
+
+      <!-- TAB 6: SNIPPETS -->
       <section id="tab-snippets" class="tab-panel" role="tabpanel">
         <div class="subtoolbar">
           <div class="toolbar-group">

@@ -17,18 +17,35 @@ import {
   buildCurlCommand,
   buildFetchSnippet,
   clearConsoleErrorsOnPage,
+  clearPageStorage,
+  clearPickedElement,
+  collectPageStructureForTestCases,
   drainRecordedStepsFromPage,
   evalInInspectedWindow,
   extractReplayHeaders,
+  fillTargetInputOnPage,
   highlightElementOnPage,
   installConsoleErrorHook,
   readConsoleErrors,
+  readElementPickerState,
+  readPageStorage,
+  removePageStorageItem,
   replayRequestDirect,
   replayRequestInPage,
   runPageAudit,
+  setPageStorageItem,
+  startElementPicker,
   startPageRecorder,
+  stopElementPicker,
   stopPageRecorder
 } from './page_tools.js';
+import {
+  BOUNDARY_PAYLOADS,
+  SECURITY_PAYLOADS,
+  generateRealisticTestData,
+  tableToCsv,
+  tableToMarkdown
+} from './qa_data.js';
 
 const STORAGE_KEYS = {
   LEGACY_SETTINGS: 'ai_qa_copilot_settings',
@@ -54,8 +71,15 @@ const state = {
   consoleErrors: [],
   recordedSteps: [],
   isRecording: false,
+  isPickingElement: false,
+  pickerPollTimer: null,
   lastAuditResult: null,
   lastReplayResult: null,
+  storageType: 'localStorage',
+  storageOrigin: '',
+  storageEntries: [],
+  storageClearPending: false,
+  qaRealisticData: [],
   openRouterModels: [...OPENROUTER_SUGGESTED_MODELS],
   isRequestInFlight: false,
   abortController: null,
@@ -73,6 +97,7 @@ const dom = {
     network: document.getElementById('tab-network'),
     recorder: document.getElementById('tab-recorder'),
     audit: document.getElementById('tab-audit'),
+    storage: document.getElementById('tab-storage'),
     snippets: document.getElementById('tab-snippets'),
     settings: document.getElementById('tab-settings')
   },
@@ -87,6 +112,7 @@ const dom = {
   presetButtons: Array.from(document.querySelectorAll('[data-preset]')),
   btnClearChat: document.getElementById('btn-clear-chat'),
   chkAttachEl: document.getElementById('chk-attach-el'),
+  pickElButtons: Array.from(document.querySelectorAll('.btn-pick-trigger')),
   ctxElPreview: document.getElementById('ctx-el-preview'),
   btnRefreshEl: document.getElementById('btn-refresh-el'),
   chkAttachForms: document.getElementById('chk-attach-forms'),
@@ -138,6 +164,27 @@ const dom = {
   auditMetricsBar: document.getElementById('audit-metrics-bar'),
   auditResults: document.getElementById('audit-results'),
   auditEmpty: document.getElementById('audit-empty'),
+
+  // Storage & QA Data
+  storageSubViewBtns: Array.from(document.querySelectorAll('[data-storage-view]')),
+  storageViewInspector: document.getElementById('storage-view-inspector'),
+  storageViewTestdata: document.getElementById('storage-view-testdata'),
+  storageOriginLabel: document.getElementById('storage-origin-label'),
+  storageTypeSelect: document.getElementById('storage-type-select'),
+  storageFilter: document.getElementById('storage-filter'),
+  storageCount: document.getElementById('storage-count'),
+  btnStorageRefresh: document.getElementById('btn-storage-refresh'),
+  btnStorageAdd: document.getElementById('btn-storage-add'),
+  btnStorageAnalyze: document.getElementById('btn-storage-analyze'),
+  btnStorageClear: document.getElementById('btn-storage-clear'),
+  storageEditForm: document.getElementById('storage-edit-form'),
+  storageKeyInput: document.getElementById('storage-key-input'),
+  storageValueInput: document.getElementById('storage-value-input'),
+  btnStorageCancel: document.getElementById('btn-storage-cancel'),
+  storageTbody: document.getElementById('storage-tbody'),
+  storageEmpty: document.getElementById('storage-empty'),
+  btnQaRegen: document.getElementById('btn-qa-regen'),
+  qaDataContainer: document.getElementById('qa-data-container'),
 
   // Snippets
   snippetsSummary: document.getElementById('snippets-summary'),
@@ -240,6 +287,9 @@ function refreshLocalizedUI() {
   if (state.lastAuditResult) {
     renderAuditResults(state.lastAuditResult);
   }
+  renderStorageTable();
+  state.qaRealisticData = generateRealisticTestData(state.language);
+  renderQaDataPanel();
   renderSnippets();
   if (dom.chkAttachEl.checked) {
     renderElementPreviewFromState();
@@ -248,6 +298,7 @@ function refreshLocalizedUI() {
     renderFormsPreviewFromState();
   }
   updateRecordButtonState();
+  updatePickButtonsState();
 }
 
 async function setLanguage(lang, persist = true) {
@@ -284,6 +335,10 @@ function switchTab(tabName) {
 
   for (const [name, panelEl] of Object.entries(dom.tabPanels)) {
     panelEl.classList.toggle('active', name === tabName);
+  }
+
+  if (tabName === 'storage') {
+    refreshPageStorage();
   }
 }
 
@@ -344,7 +399,10 @@ async function runCodeInInspectedPage(rawCode) {
 
 async function fetchInspectedElementContext() {
   const expr = `(() => {
-    const el = (typeof $0 !== 'undefined') ? $0 : null;
+    const picked = (window.__aiQaPickedElement && window.__aiQaPickedElement.isConnected)
+      ? window.__aiQaPickedElement
+      : null;
+    const el = picked || ((typeof $0 !== 'undefined') ? $0 : null);
     if (!el) return { found: false };
     const target = el.nodeType === 1 ? el : el.parentElement;
     if (!target) return { found: false };
@@ -368,6 +426,59 @@ async function fetchInspectedElementContext() {
   }
   state.lastElementCtx = result;
   return result;
+}
+
+function updatePickButtonsState() {
+  for (const btn of dom.pickElButtons) {
+    btn.classList.toggle('picking', state.isPickingElement);
+    btn.textContent = tr(state.isPickingElement ? 'ctx.pickElActive' : 'ctx.pickEl');
+  }
+}
+
+function stopPickerPolling() {
+  if (state.pickerPollTimer) {
+    clearInterval(state.pickerPollTimer);
+    state.pickerPollTimer = null;
+  }
+}
+
+async function toggleElementPicker() {
+  if (state.isPickingElement) {
+    state.isPickingElement = false;
+    stopPickerPolling();
+    await stopElementPicker();
+    updatePickButtonsState();
+    return;
+  }
+
+  const started = await startElementPicker();
+  if (!started) return;
+
+  state.isPickingElement = true;
+  updatePickButtonsState();
+
+  stopPickerPolling();
+  state.pickerPollTimer = setInterval(async () => {
+    try {
+      const pickerState = await readElementPickerState();
+      if (pickerState.status === 'picked') {
+        state.isPickingElement = false;
+        stopPickerPolling();
+        await stopElementPicker();
+        updatePickButtonsState();
+        dom.chkAttachEl.checked = true;
+        await updateElementPreview();
+      } else if (pickerState.status === 'cancelled' || pickerState.status === 'idle') {
+        state.isPickingElement = false;
+        stopPickerPolling();
+        updatePickButtonsState();
+      }
+    } catch {
+      state.isPickingElement = false;
+      stopPickerPolling();
+      updatePickButtonsState();
+    }
+  }, 250);
 }
 
 async function fetchPageFormsContext() {
@@ -518,6 +629,104 @@ function appendInlineFormattedText(container, text) {
   }
 }
 
+function parseMarkdownTableRow(line) {
+  let s = line.trim();
+  if (s.startsWith('|')) s = s.slice(1);
+  if (s.endsWith('|')) s = s.slice(0, -1);
+  return s.split('|').map((c) => c.trim());
+}
+
+function isMarkdownTableSeparator(line) {
+  const cells = parseMarkdownTableRow(line);
+  return cells.length >= 2 && cells.every((c) => /^:?-{2,}:?$/.test(c));
+}
+
+function downloadTextFile(filename, content, mimeType) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function createMarkdownTableElement(headers, rows) {
+  const wrap = document.createElement('div');
+  wrap.className = 'md-table-wrap';
+
+  const headerBar = document.createElement('div');
+  headerBar.className = 'md-table-header';
+
+  const lbl = document.createElement('span');
+  lbl.className = 'code-lang';
+  lbl.textContent = tr('table.label', { rows: rows.length });
+  headerBar.appendChild(lbl);
+
+  const actions = document.createElement('div');
+  actions.className = 'code-actions';
+
+  const btnMd = document.createElement('button');
+  btnMd.type = 'button';
+  btnMd.className = 'btn btn-ghost btn-xs';
+  btnMd.textContent = tr('table.copyMd');
+  btnMd.addEventListener('click', () => {
+    copyWithFlash(btnMd, tableToMarkdown(headers, rows), 'table.copyMd');
+  });
+  actions.appendChild(btnMd);
+
+  const btnCsv = document.createElement('button');
+  btnCsv.type = 'button';
+  btnCsv.className = 'btn btn-secondary btn-xs';
+  btnCsv.textContent = tr('table.exportCsv');
+  btnCsv.addEventListener('click', () => {
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+    downloadTextFile(`qa-test-cases-${stamp}.csv`, tableToCsv(headers, rows), 'text/csv;charset=utf-8');
+    btnCsv.textContent = tr('table.exported');
+    setTimeout(() => {
+      btnCsv.textContent = tr('table.exportCsv');
+    }, 1500);
+  });
+  actions.appendChild(btnCsv);
+
+  headerBar.appendChild(actions);
+  wrap.appendChild(headerBar);
+
+  const scroll = document.createElement('div');
+  scroll.className = 'md-table-scroll';
+
+  const table = document.createElement('table');
+  table.className = 'md-table';
+
+  const thead = document.createElement('thead');
+  const headTr = document.createElement('tr');
+  for (const h of headers) {
+    const th = document.createElement('th');
+    appendInlineFormattedText(th, h);
+    headTr.appendChild(th);
+  }
+  thead.appendChild(headTr);
+  table.appendChild(thead);
+
+  const tbody = document.createElement('tbody');
+  for (const row of rows) {
+    const trEl = document.createElement('tr');
+    for (let c = 0; c < headers.length; c++) {
+      const td = document.createElement('td');
+      appendInlineFormattedText(td, row[c] || '');
+      trEl.appendChild(td);
+    }
+    tbody.appendChild(trEl);
+  }
+  table.appendChild(tbody);
+
+  scroll.appendChild(table);
+  wrap.appendChild(scroll);
+  return wrap;
+}
+
 function renderTextSegment(container, rawText) {
   const lines = rawText.replace(/\r\n/g, '\n').split('\n');
   let listEl = null;
@@ -531,11 +740,37 @@ function renderTextSegment(container, rawText) {
     }
   };
 
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
     const trimmed = line.trim();
     if (!trimmed) {
       flushList();
       continue;
+    }
+
+    // Markdown table detection
+    if (
+      trimmed.includes('|') &&
+      i + 1 < lines.length &&
+      isMarkdownTableSeparator(lines[i + 1])
+    ) {
+      flushList();
+      const headers = parseMarkdownTableRow(trimmed);
+      const rows = [];
+      i += 2; // Skip header + separator
+      while (i < lines.length) {
+        const rowTrimmed = lines[i].trim();
+        if (!rowTrimmed || !rowTrimmed.includes('|')) {
+          i -= 1;
+          break;
+        }
+        rows.push(parseMarkdownTableRow(rowTrimmed));
+        i += 1;
+      }
+      if (headers.length >= 2) {
+        container.appendChild(createMarkdownTableElement(headers, rows));
+        continue;
+      }
     }
 
     const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
@@ -1043,6 +1278,26 @@ async function handlePresetClick(presetName) {
       displayPrompt: tr('preset.prompt.explainConsole'),
       includeCheckboxes: true
     });
+    return;
+  }
+
+  if (presetName === 'test-cases') {
+    try {
+      const pageStructure = await collectPageStructureForTestCases();
+      await sendPromptToAI({
+        displayPrompt: tr('preset.prompt.testCases'),
+        extraContextBlocks: [
+          `[Inspected Page Structure]\n\`\`\`json\n${JSON.stringify(pageStructure, null, 2).slice(0, 6000)}\n\`\`\``
+        ],
+        metaTags: [
+          `Fields: ${pageStructure.formFieldsCount}`,
+          `Buttons: ${pageStructure.buttons.length}`
+        ],
+        includeCheckboxes: false
+      });
+    } catch (err) {
+      appendChatMessageElement({ role: 'error', displayContent: err.message });
+    }
   }
 }
 
@@ -1769,6 +2024,233 @@ async function analyzeAuditWithAI() {
 }
 
 // ============================================================
+// Storage Inspector & QA Test Data Tab
+// ============================================================
+
+function switchStorageSubView(viewName) {
+  for (const btn of dom.storageSubViewBtns) {
+    btn.classList.toggle('active', btn.dataset.storageView === viewName);
+  }
+  dom.storageViewInspector.classList.toggle('active', viewName === 'inspector');
+  dom.storageViewTestdata.classList.toggle('active', viewName === 'testdata');
+  if (viewName === 'inspector') {
+    refreshPageStorage();
+  }
+}
+
+function resetStorageClearConfirmation() {
+  state.storageClearPending = false;
+  dom.btnStorageClear.textContent = tr('st.clearAll');
+}
+
+function maskSensitiveStorageValue(key, value) {
+  const sensitivePattern = /(token|jwt|auth|secret|password|passwd|session|cookie|apikey|api_key|bearer|refresh)/i;
+  if (sensitivePattern.test(key) || /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/.test(value)) {
+    return `[REDACTED (${value.length} chars)]`;
+  }
+  return value.length > 300 ? `${value.slice(0, 300)}... [truncated]` : value;
+}
+
+async function refreshPageStorage() {
+  resetStorageClearConfirmation();
+  const res = await readPageStorage(state.storageType);
+  if (res.ok) {
+    state.storageEntries = res.entries || [];
+    state.storageOrigin = res.origin || '';
+  } else {
+    state.storageEntries = [];
+  }
+  dom.storageOriginLabel.textContent = state.storageOrigin;
+  renderStorageTable();
+}
+
+function renderStorageTable() {
+  const query = dom.storageFilter.value.trim().toLowerCase();
+  const visible = state.storageEntries.filter((e) => {
+    if (!query) return true;
+    return e.key.toLowerCase().includes(query) || e.value.toLowerCase().includes(query);
+  });
+
+  const total = state.storageEntries.length;
+  dom.storageCount.textContent =
+    total === 1 ? tr('st.itemsCountOne') : tr('st.itemsCount', { count: total });
+
+  dom.storageTbody.textContent = '';
+  dom.storageEmpty.classList.toggle('hidden', visible.length > 0);
+
+  for (const item of visible) {
+    const trEl = document.createElement('tr');
+
+    const tdKey = document.createElement('td');
+    tdKey.className = 'url-cell';
+    tdKey.textContent = item.key;
+    tdKey.title = item.key;
+    trEl.appendChild(tdKey);
+
+    const tdVal = document.createElement('td');
+    tdVal.className = 'url-cell';
+    tdVal.textContent = item.value;
+    tdVal.title = item.value.slice(0, 500);
+    trEl.appendChild(tdVal);
+
+    const tdAct = document.createElement('td');
+    tdAct.className = 'col-st-action';
+    const grp = document.createElement('div');
+    grp.className = 'net-actions-group';
+
+    const btnEdit = document.createElement('button');
+    btnEdit.type = 'button';
+    btnEdit.className = 'btn btn-ghost btn-xs';
+    btnEdit.textContent = tr('st.edit');
+    btnEdit.addEventListener('click', () => {
+      dom.storageKeyInput.value = item.key;
+      dom.storageValueInput.value = item.value;
+      dom.storageEditForm.classList.remove('hidden');
+      dom.storageValueInput.focus();
+    });
+    grp.appendChild(btnEdit);
+
+    const btnCopy = document.createElement('button');
+    btnCopy.type = 'button';
+    btnCopy.className = 'btn btn-ghost btn-xs';
+    btnCopy.textContent = tr('code.copy');
+    btnCopy.addEventListener('click', () => copyWithFlash(btnCopy, item.value, 'code.copy'));
+    grp.appendChild(btnCopy);
+
+    const btnDel = document.createElement('button');
+    btnDel.type = 'button';
+    btnDel.className = 'btn btn-danger btn-xs';
+    btnDel.textContent = tr('st.delete');
+    btnDel.addEventListener('click', async () => {
+      await removePageStorageItem(state.storageType, item.key);
+      await refreshPageStorage();
+    });
+    grp.appendChild(btnDel);
+
+    tdAct.appendChild(grp);
+    trEl.appendChild(tdAct);
+    dom.storageTbody.appendChild(trEl);
+  }
+}
+
+async function analyzeStorageWithAI() {
+  await refreshPageStorage();
+  const masked = state.storageEntries.slice(0, 60).map((e) => ({
+    key: e.key,
+    value: maskSensitiveStorageValue(e.key, e.value),
+    length: e.length
+  }));
+  switchTab('chat');
+  await sendPromptToAI({
+    displayPrompt: tr('st.analyzePrompt'),
+    extraContextBlocks: [
+      `[${state.storageType} on ${state.storageOrigin || 'current page'} (${masked.length}/${state.storageEntries.length} keys)]\n\`\`\`json\n${JSON.stringify(masked, null, 2)}\n\`\`\``
+    ],
+    metaTags: [`${state.storageType}: ${state.storageEntries.length}`],
+    includeCheckboxes: false
+  });
+}
+
+function renderQaDataPanel() {
+  if (!state.qaRealisticData.length) {
+    state.qaRealisticData = generateRealisticTestData(state.language);
+  }
+
+  const sections = [
+    { title: tr('qa.cat.realistic'), items: state.qaRealisticData },
+    { title: tr('qa.cat.boundary'), items: BOUNDARY_PAYLOADS },
+    { title: tr('qa.cat.security'), items: SECURITY_PAYLOADS }
+  ];
+
+  dom.qaDataContainer.textContent = '';
+
+  for (const sec of sections) {
+    const sectionEl = document.createElement('div');
+    sectionEl.className = 'audit-section';
+
+    const header = document.createElement('button');
+    header.type = 'button';
+    header.className = 'audit-section-header';
+
+    const headerLeft = document.createElement('span');
+    headerLeft.className = 'audit-header-left';
+    const chevron = document.createElement('span');
+    chevron.className = 'audit-chevron';
+    chevron.textContent = '▾';
+    headerLeft.appendChild(chevron);
+
+    const titleSpan = document.createElement('span');
+    titleSpan.textContent = sec.title;
+    headerLeft.appendChild(titleSpan);
+
+    const countSpan = document.createElement('span');
+    countSpan.className = 'muted-text';
+    countSpan.textContent = String(sec.items.length);
+
+    header.appendChild(headerLeft);
+    header.appendChild(countSpan);
+    header.addEventListener('click', () => {
+      const collapsed = sectionEl.classList.toggle('collapsed');
+      chevron.textContent = collapsed ? '▸' : '▾';
+    });
+    sectionEl.appendChild(header);
+
+    const listEl = document.createElement('div');
+    listEl.className = 'audit-issue-list';
+
+    for (const item of sec.items) {
+      const row = document.createElement('div');
+      row.className = 'qa-data-row';
+
+      const info = document.createElement('div');
+      info.className = 'qa-data-info';
+
+      const labelEl = document.createElement('span');
+      labelEl.className = 'qa-data-label';
+      labelEl.textContent = tr(item.labelKey);
+      info.appendChild(labelEl);
+
+      const valEl = document.createElement('span');
+      valEl.className = 'qa-data-value';
+      valEl.textContent = item.value.length > 90 ? `${item.value.slice(0, 90)}… (${item.value.length} chars)` : item.value;
+      valEl.title = item.value.slice(0, 300);
+      info.appendChild(valEl);
+
+      row.appendChild(info);
+
+      const actions = document.createElement('div');
+      actions.className = 'code-actions';
+
+      const btnFill = document.createElement('button');
+      btnFill.type = 'button';
+      btnFill.className = 'btn btn-primary btn-xs';
+      btnFill.textContent = tr('qa.fillBtn');
+      btnFill.addEventListener('click', async () => {
+        const res = await fillTargetInputOnPage(item.value);
+        btnFill.textContent = tr(res.ok ? 'qa.filled' : 'qa.noTarget');
+        setTimeout(() => {
+          btnFill.textContent = tr('qa.fillBtn');
+        }, 1400);
+      });
+      actions.appendChild(btnFill);
+
+      const btnCopy = document.createElement('button');
+      btnCopy.type = 'button';
+      btnCopy.className = 'btn btn-ghost btn-xs';
+      btnCopy.textContent = tr('code.copy');
+      btnCopy.addEventListener('click', () => copyWithFlash(btnCopy, item.value, 'code.copy'));
+      actions.appendChild(btnCopy);
+
+      row.appendChild(actions);
+      listEl.appendChild(row);
+    }
+
+    sectionEl.appendChild(listEl);
+    dom.qaDataContainer.appendChild(sectionEl);
+  }
+}
+
+// ============================================================
 // Snippets Tab (chrome.storage.local)
 // ============================================================
 
@@ -2166,6 +2648,9 @@ function wireEvents() {
   });
 
   dom.chkAttachEl.addEventListener('change', updateElementPreview);
+  for (const btn of dom.pickElButtons) {
+    btn.addEventListener('click', toggleElementPicker);
+  }
   dom.btnRefreshEl.addEventListener('click', async () => {
     dom.chkAttachEl.checked = true;
     await updateElementPreview();
@@ -2187,7 +2672,8 @@ function wireEvents() {
   });
 
   if (typeof chrome !== 'undefined' && chrome.devtools?.panels?.elements?.onSelectionChanged) {
-    chrome.devtools.panels.elements.onSelectionChanged.addListener(() => {
+    chrome.devtools.panels.elements.onSelectionChanged.addListener(async () => {
+      await clearPickedElement();
       if (dom.chkAttachEl.checked) updateElementPreview();
     });
   }
@@ -2294,6 +2780,56 @@ function wireEvents() {
   // Audit controls
   dom.btnRunAudit.addEventListener('click', executePageAudit);
   dom.btnAnalyzeAudit.addEventListener('click', analyzeAuditWithAI);
+
+  // Storage & QA Data controls
+  for (const btn of dom.storageSubViewBtns) {
+    btn.addEventListener('click', () => switchStorageSubView(btn.dataset.storageView));
+  }
+  dom.storageTypeSelect.addEventListener('change', () => {
+    state.storageType = dom.storageTypeSelect.value;
+    refreshPageStorage();
+  });
+  dom.storageFilter.addEventListener('input', renderStorageTable);
+  dom.btnStorageRefresh.addEventListener('click', refreshPageStorage);
+  dom.btnStorageAdd.addEventListener('click', () => {
+    dom.storageEditForm.reset();
+    dom.storageEditForm.classList.toggle('hidden');
+    if (!dom.storageEditForm.classList.contains('hidden')) {
+      dom.storageKeyInput.focus();
+    }
+  });
+  dom.btnStorageCancel.addEventListener('click', () => {
+    dom.storageEditForm.reset();
+    dom.storageEditForm.classList.add('hidden');
+  });
+  dom.storageEditForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const key = dom.storageKeyInput.value.trim();
+    const val = dom.storageValueInput.value;
+    if (!key) return;
+    await setPageStorageItem(state.storageType, key, val);
+    dom.storageEditForm.reset();
+    dom.storageEditForm.classList.add('hidden');
+    await refreshPageStorage();
+  });
+  dom.btnStorageClear.addEventListener('click', async () => {
+    if (!state.storageClearPending) {
+      state.storageClearPending = true;
+      dom.btnStorageClear.textContent = tr('st.confirmClear');
+      setTimeout(() => {
+        if (state.storageClearPending) resetStorageClearConfirmation();
+      }, 4000);
+      return;
+    }
+    resetStorageClearConfirmation();
+    await clearPageStorage(state.storageType);
+    await refreshPageStorage();
+  });
+  dom.btnStorageAnalyze.addEventListener('click', analyzeStorageWithAI);
+  dom.btnQaRegen.addEventListener('click', () => {
+    state.qaRealisticData = generateRealisticTestData(state.language);
+    renderQaDataPanel();
+  });
 
   // Snippets controls
   dom.btnToggleNewSnippet.addEventListener('click', () => {
@@ -2440,6 +2976,7 @@ async function init() {
   wireEvents();
   setupNetworkListener();
   await loadLanguage();
+  state.qaRealisticData = generateRealisticTestData(state.language);
   await Promise.all([loadProfilesAndSettings(), loadSnippets(), loadChatHistory()]);
   await syncConsoleErrors();
   refreshLocalizedUI();

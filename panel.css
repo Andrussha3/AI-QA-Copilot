@@ -1478,3 +1478,179 @@ body {
   color: var(--green);
   font-size: 11.5px;
 }
+
+/* Green Preset Chip */
+.btn-chip-green {
+  color: var(--green);
+  border-color: rgba(129, 201, 149, 0.35);
+}
+
+.btn-chip-green:hover:not(:disabled) {
+  background: var(--green-bg);
+  border-color: var(--green);
+}
+
+/* Markdown Table Card in Chat */
+.md-table-wrap {
+  margin: 6px 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-code);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.md-table-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  background: #24262a;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.md-table-scroll {
+  overflow-x: auto;
+  max-height: 360px;
+}
+
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.md-table th,
+.md-table td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  border-right: 1px solid var(--border-subtle);
+  text-align: left;
+  vertical-align: top;
+}
+
+.md-table th:last-child,
+.md-table td:last-child {
+  border-right: none;
+}
+
+.md-table thead th {
+  background: #222428;
+  color: var(--accent);
+  font-weight: 600;
+  position: sticky;
+  top: 0;
+}
+
+.md-table tbody tr:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+/* Storage & QA Data Tab */
+.subview-switch {
+  display: inline-flex;
+  background: var(--bg-base);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.subview-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+
+.subview-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.subview-btn.active {
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.storage-subview {
+  display: none;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.storage-subview.active {
+  display: flex;
+}
+
+.col-st-key {
+  width: 28%;
+}
+
+.col-st-val {
+  width: auto;
+}
+
+.col-st-action {
+  width: 155px;
+  text-align: right;
+}
+
+.qa-data-container {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.qa-data-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.qa-data-row:last-child {
+  border-bottom: none;
+}
+
+.qa-data-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+
+.qa-data-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.qa-data-value {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Active Built-in Element Picker Button */
+.btn-pick-trigger.picking {
+  background: var(--amber-bg);
+  border-color: var(--amber);
+  color: var(--amber);
+}

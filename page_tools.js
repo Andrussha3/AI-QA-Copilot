@@ -840,3 +840,412 @@ export async function replayRequestInPage({ method, url, headers, body }) {
 
   throw new Error('In-page replay timed out after 20s.');
 }
+
+// ============================================================
+// 5. Storage Inspector (localStorage / sessionStorage / cookies)
+// ============================================================
+
+export async function readPageStorage(storageType = 'localStorage') {
+  const safeType = ['localStorage', 'sessionStorage', 'cookies'].includes(storageType)
+    ? storageType
+    : 'localStorage';
+
+  const expr = `(() => {
+    const kind = ${JSON.stringify(safeType)};
+    const entries = [];
+    try {
+      if (kind === 'localStorage' || kind === 'sessionStorage') {
+        const store = kind === 'localStorage' ? window.localStorage : window.sessionStorage;
+        for (let i = 0; i < store.length; i++) {
+          const key = store.key(i);
+          if (key === null) continue;
+          const value = store.getItem(key) ?? '';
+          entries.push({ key, value: String(value), length: String(value).length });
+        }
+      } else {
+        const raw = document.cookie || '';
+        if (raw.trim()) {
+          for (const part of raw.split(';')) {
+            const idx = part.indexOf('=');
+            const rawKey = idx >= 0 ? part.slice(0, idx).trim() : part.trim();
+            const rawVal = idx >= 0 ? part.slice(idx + 1).trim() : '';
+            if (!rawKey) continue;
+            let decodedVal = rawVal;
+            try { decodedVal = decodeURIComponent(rawVal); } catch {}
+            entries.push({ key: rawKey, value: decodedVal, length: decodedVal.length });
+          }
+        }
+      }
+      entries.sort((a, b) => a.key.localeCompare(b.key));
+      return { ok: true, origin: location.origin, kind, entries };
+    } catch (err) {
+      return { ok: false, error: err && err.message ? err.message : String(err), entries: [] };
+    }
+  })()`;
+
+  const { result, isException } = await evalInInspectedWindow(expr);
+  if (isException || !result) {
+    return { ok: false, error: isException?.description || 'Failed to read storage.', entries: [] };
+  }
+  return result;
+}
+
+export async function setPageStorageItem(storageType, key, value) {
+  const payload = JSON.stringify({ kind: storageType, key, value });
+  const expr = `(() => {
+    const cfg = ${payload};
+    try {
+      if (cfg.kind === 'localStorage') {
+        window.localStorage.setItem(cfg.key, cfg.value);
+      } else if (cfg.kind === 'sessionStorage') {
+        window.sessionStorage.setItem(cfg.key, cfg.value);
+      } else {
+        document.cookie = cfg.key + '=' + encodeURIComponent(cfg.value) + '; path=/';
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err && err.message ? err.message : String(err) };
+    }
+  })()`;
+  const { result } = await evalInInspectedWindow(expr);
+  return result || { ok: false, error: 'Failed to save item.' };
+}
+
+export async function removePageStorageItem(storageType, key) {
+  const payload = JSON.stringify({ kind: storageType, key });
+  const expr = `(() => {
+    const cfg = ${payload};
+    try {
+      if (cfg.kind === 'localStorage') {
+        window.localStorage.removeItem(cfg.key);
+      } else if (cfg.kind === 'sessionStorage') {
+        window.sessionStorage.removeItem(cfg.key);
+      } else {
+        const expire = 'Thu, 01 Jan 1970 00:00:00 GMT';
+        document.cookie = cfg.key + '=; expires=' + expire + '; path=/';
+        const parts = location.hostname.split('.');
+        if (parts.length >= 2) {
+          const rootDomain = '.' + parts.slice(-2).join('.');
+          document.cookie = cfg.key + '=; expires=' + expire + '; path=/; domain=' + rootDomain;
+        }
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err && err.message ? err.message : String(err) };
+    }
+  })()`;
+  const { result } = await evalInInspectedWindow(expr);
+  return result || { ok: false, error: 'Failed to delete item.' };
+}
+
+export async function clearPageStorage(storageType) {
+  const expr = `(() => {
+    const kind = ${JSON.stringify(storageType)};
+    try {
+      if (kind === 'localStorage') {
+        window.localStorage.clear();
+      } else if (kind === 'sessionStorage') {
+        window.sessionStorage.clear();
+      } else {
+        const expire = 'Thu, 01 Jan 1970 00:00:00 GMT';
+        for (const part of (document.cookie || '').split(';')) {
+          const idx = part.indexOf('=');
+          const k = (idx >= 0 ? part.slice(0, idx) : part).trim();
+          if (k) {
+            document.cookie = k + '=; expires=' + expire + '; path=/';
+          }
+        }
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err && err.message ? err.message : String(err) };
+    }
+  })()`;
+  const { result } = await evalInInspectedWindow(expr);
+  return result || { ok: false, error: 'Failed to clear storage.' };
+}
+
+export async function fillTargetInputOnPage(value) {
+  const serializedVal = JSON.stringify(String(value));
+  const expr = `(() => {
+    const val = ${serializedVal};
+    const isEditable = (el) => {
+      if (!el || el.nodeType !== 1) return false;
+      const tag = el.tagName.toLowerCase();
+      if (tag === 'textarea') return true;
+      if (tag === 'input') {
+        const t = (el.getAttribute('type') || 'text').toLowerCase();
+        return !['hidden', 'submit', 'button', 'reset', 'file', 'image'].includes(t);
+      }
+      return Boolean(el.isContentEditable);
+    };
+
+    let target = (window.__aiQaPickedElement && window.__aiQaPickedElement.isConnected && isEditable(window.__aiQaPickedElement))
+      ? window.__aiQaPickedElement
+      : (typeof $0 !== 'undefined' && isEditable($0))
+        ? $0
+        : null;
+    if (!target && isEditable(document.activeElement)) {
+      target = document.activeElement;
+    }
+    if (!target) {
+      return { ok: false, reason: 'no_target' };
+    }
+
+    target.focus();
+    const tag = target.tagName.toLowerCase();
+    if (tag === 'input' || tag === 'textarea') {
+      const proto = tag === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      if (setter) {
+        setter.call(target, val);
+      } else {
+        target.value = val;
+      }
+      target.dispatchEvent(new Event('input', { bubbles: true }));
+      target.dispatchEvent(new Event('change', { bubbles: true }));
+    } else if (target.isContentEditable) {
+      target.textContent = val;
+      target.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+
+    const label = target.tagName.toLowerCase() + (target.id ? '#' + target.id : target.name ? '[name=' + target.name + ']' : '');
+    return { ok: true, target: label };
+  })()`;
+
+  const { result, isException } = await evalInInspectedWindow(expr);
+  if (isException || !result) {
+    return { ok: false, reason: 'eval_error' };
+  }
+  return result;
+}
+
+// ============================================================
+// 6. Page Structure Collector for Test Case & Checklist Generation
+// ============================================================
+
+export async function collectPageStructureForTestCases() {
+  const expr = `(() => {
+    const cleanText = (s, max = 80) => String(s || '').replace(/\\s+/g, ' ').trim().slice(0, max);
+
+    const headings = Array.from(document.querySelectorAll('h1, h2, h3'))
+      .map((h) => ({ level: h.tagName.toLowerCase(), text: cleanText(h.innerText || h.textContent, 90) }))
+      .filter((h) => h.text)
+      .slice(0, 20);
+
+    const getFieldLabel = (el) => {
+      if (el.id) {
+        const lbl = document.querySelector('label[for="' + el.id.replace(/"/g, '\\\\"') + '"]');
+        if (lbl) return cleanText(lbl.innerText || lbl.textContent, 60);
+      }
+      const wrapped = el.closest('label');
+      if (wrapped) return cleanText(wrapped.innerText || wrapped.textContent, 60);
+      return cleanText(el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('name') || '', 60);
+    };
+
+    const formFields = Array.from(document.querySelectorAll('input:not([type="hidden"]), textarea, select'))
+      .slice(0, 60)
+      .map((el) => {
+        const tag = el.tagName.toLowerCase();
+        const item = {
+          tag,
+          type: tag === 'input' ? (el.getAttribute('type') || 'text') : tag,
+          name: el.getAttribute('name') || undefined,
+          id: el.id || undefined,
+          label: getFieldLabel(el) || undefined,
+          required: el.required || undefined,
+          minLength: el.minLength > 0 ? el.minLength : undefined,
+          maxLength: el.maxLength > 0 && el.maxLength < 100000 ? el.maxLength : undefined,
+          pattern: el.getAttribute('pattern') || undefined
+        };
+        if (tag === 'select') {
+          item.optionsCount = el.options ? el.options.length : 0;
+        }
+        return item;
+      });
+
+    const buttons = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"], input[type="button"]'))
+      .map((b) => cleanText(b.innerText || b.value || b.getAttribute('aria-label') || b.getAttribute('title'), 50))
+      .filter(Boolean)
+      .filter((v, i, arr) => arr.indexOf(v) === i)
+      .slice(0, 30);
+
+    const links = Array.from(document.querySelectorAll('a[href]'))
+      .map((a) => ({
+        text: cleanText(a.innerText || a.getAttribute('aria-label'), 50),
+        href: (a.getAttribute('href') || '').slice(0, 90)
+      }))
+      .filter((l) => l.text && !l.href.startsWith('javascript:'))
+      .slice(0, 25);
+
+    return {
+      url: location.href,
+      title: cleanText(document.title, 120),
+      headings,
+      formFieldsCount: document.querySelectorAll('input:not([type="hidden"]), textarea, select').length,
+      formFields,
+      buttons,
+      links
+    };
+  })()`;
+
+  const { result, isException } = await evalInInspectedWindow(expr);
+  if (isException || !result) {
+    throw new Error(isException?.description || 'Failed to collect page structure.');
+  }
+  return result;
+}
+
+// ============================================================
+// 7. Built-in Interactive Element Picker (for $0 context & Fill)
+// ============================================================
+
+export async function startElementPicker() {
+  const expr = `(() => {
+    if (window.__aiQaPickerCleanup) {
+      try { window.__aiQaPickerCleanup(); } catch {}
+    }
+
+    window.__aiQaPickerState = { status: 'picking' };
+
+    const overlay = document.createElement('div');
+    overlay.setAttribute('data-ai-qa-picker', '1');
+    Object.assign(overlay.style, {
+      position: 'fixed',
+      zIndex: '2147483647',
+      pointerEvents: 'none',
+      border: '2px solid #8ab4f8',
+      background: 'rgba(138, 180, 248, 0.22)',
+      borderRadius: '2px',
+      boxSizing: 'border-box',
+      display: 'none'
+    });
+
+    const label = document.createElement('div');
+    Object.assign(label.style, {
+      position: 'absolute',
+      top: '-22px',
+      left: '0',
+      background: '#1a73e8',
+      color: '#ffffff',
+      fontFamily: 'monospace',
+      fontSize: '11px',
+      fontWeight: '600',
+      padding: '1px 6px',
+      borderRadius: '3px',
+      whiteSpace: 'nowrap',
+      maxWidth: '340px',
+      overflow: 'hidden',
+      textOverflow: 'ellipsis',
+      boxShadow: '0 2px 6px rgba(0,0,0,0.4)'
+    });
+    overlay.appendChild(label);
+    document.documentElement.appendChild(overlay);
+
+    const prevCursor = document.documentElement.style.cursor;
+    document.documentElement.style.cursor = 'crosshair';
+
+    let hoveredEl = null;
+
+    function describeEl(el) {
+      if (!el || el.nodeType !== 1) return '';
+      let desc = el.tagName.toLowerCase();
+      if (el.id) desc += '#' + el.id;
+      if (typeof el.className === 'string' && el.className.trim()) {
+        const cls = el.className.trim().split(/\\s+/).slice(0, 2).join('.');
+        if (cls) desc += '.' + cls;
+      }
+      return desc;
+    }
+
+    function updateBox(el) {
+      if (!el || el.nodeType !== 1 || el.hasAttribute('data-ai-qa-picker')) {
+        overlay.style.display = 'none';
+        return;
+      }
+      const r = el.getBoundingClientRect();
+      overlay.style.display = 'block';
+      overlay.style.left = r.left + 'px';
+      overlay.style.top = r.top + 'px';
+      overlay.style.width = Math.max(4, r.width) + 'px';
+      overlay.style.height = Math.max(4, r.height) + 'px';
+      label.textContent = describeEl(el) + '  (' + Math.round(r.width) + 'x' + Math.round(r.height) + ')';
+      label.style.top = r.top < 26 ? (Math.max(4, r.height) + 3) + 'px' : '-22px';
+    }
+
+    function cleanup() {
+      document.removeEventListener('mousemove', onMove, true);
+      document.removeEventListener('click', onClick, true);
+      document.removeEventListener('keydown', onKeyDown, true);
+      document.documentElement.style.cursor = prevCursor;
+      if (overlay.isConnected) overlay.remove();
+      window.__aiQaPickerCleanup = null;
+    }
+
+    function onMove(e) {
+      const target = document.elementFromPoint(e.clientX, e.clientY);
+      if (target && !target.hasAttribute('data-ai-qa-picker')) {
+        hoveredEl = target;
+        updateBox(target);
+      }
+    }
+
+    function onClick(e) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      const chosen = hoveredEl || document.elementFromPoint(e.clientX, e.clientY);
+      cleanup();
+      if (chosen && chosen.nodeType === 1) {
+        window.__aiQaPickedElement = chosen;
+        window.__aiQaPickerState = {
+          status: 'picked',
+          desc: describeEl(chosen)
+        };
+      } else {
+        window.__aiQaPickerState = { status: 'cancelled' };
+      }
+    }
+
+    function onKeyDown(e) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        cleanup();
+        window.__aiQaPickerState = { status: 'cancelled' };
+      }
+    }
+
+    document.addEventListener('mousemove', onMove, true);
+    document.addEventListener('click', onClick, true);
+    document.addEventListener('keydown', onKeyDown, true);
+    window.__aiQaPickerCleanup = cleanup;
+
+    return { ok: true };
+  })()`;
+
+  const { result } = await evalInInspectedWindow(expr);
+  return Boolean(result && result.ok);
+}
+
+export async function stopElementPicker() {
+  await evalInInspectedWindow(`(() => {
+    if (window.__aiQaPickerCleanup) {
+      try { window.__aiQaPickerCleanup(); } catch {}
+    }
+    window.__aiQaPickerState = { status: 'idle' };
+    return true;
+  })()`);
+}
+
+export async function readElementPickerState() {
+  const { result, isException } = await evalInInspectedWindow(
+    `window.__aiQaPickerState || { status: 'idle' }`
+  );
+  if (isException || !result) return { status: 'idle' };
+  return result;
+}
+
+export async function clearPickedElement() {
+  await evalInInspectedWindow(`(() => { window.__aiQaPickedElement = null; return true; })()`);
+}
