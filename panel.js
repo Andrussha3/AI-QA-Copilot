@@ -1560,6 +1560,17 @@ async function generateTestFromRecording() {
 // Audit Tab (Accessibility, SEO, Performance + Slow XHR)
 // ============================================================
 
+function formatAuditIssueText(issue) {
+  if (issue.code && issue.code !== 'slow_xhr') {
+    const key = `aud.issue.${issue.code}`;
+    const translated = tr(key, issue.params || null);
+    if (translated !== key) {
+      return translated;
+    }
+  }
+  return issue.detail || '';
+}
+
 function renderAuditResults(audit) {
   const issues = audit.issues || [];
   const errorsCount = issues.filter((i) => i.severity === 'error').length;
@@ -1600,7 +1611,7 @@ function renderAuditResults(audit) {
     dom.auditMetricsBar.appendChild(chip);
   }
 
-  // Categorized findings
+  // Categorized findings (collapsible sections)
   dom.auditResults.textContent = '';
   const categories = [
     { id: 'a11y', title: tr('aud.cat.a11y') },
@@ -1613,15 +1624,32 @@ function renderAuditResults(audit) {
     const section = document.createElement('div');
     section.className = 'audit-section';
 
-    const header = document.createElement('div');
+    const header = document.createElement('button');
+    header.type = 'button';
     header.className = 'audit-section-header';
+
+    const headerLeft = document.createElement('span');
+    headerLeft.className = 'audit-header-left';
+
+    const chevron = document.createElement('span');
+    chevron.className = 'audit-chevron';
+    chevron.textContent = '▾';
+    headerLeft.appendChild(chevron);
+
     const titleSpan = document.createElement('span');
     titleSpan.textContent = cat.title;
+    headerLeft.appendChild(titleSpan);
+
     const countSpan = document.createElement('span');
     countSpan.className = 'muted-text';
     countSpan.textContent = String(catIssues.length);
-    header.appendChild(titleSpan);
+
+    header.appendChild(headerLeft);
     header.appendChild(countSpan);
+    header.addEventListener('click', () => {
+      const collapsed = section.classList.toggle('collapsed');
+      chevron.textContent = collapsed ? '▸' : '▾';
+    });
     section.appendChild(header);
 
     const list = document.createElement('div');
@@ -1645,25 +1673,42 @@ function renderAuditResults(audit) {
         sev.textContent = issue.severity;
         left.appendChild(sev);
 
+        const contentCol = document.createElement('div');
+        contentCol.className = 'audit-issue-content';
+
         const text = document.createElement('span');
         text.className = 'audit-issue-text';
-        text.textContent = issue.detail;
-        left.appendChild(text);
+        text.textContent = formatAuditIssueText(issue);
+        contentCol.appendChild(text);
 
+        if (issue.selector && issue.selector !== 'html') {
+          const selEl = document.createElement('span');
+          selEl.className = 'audit-issue-selector';
+          selEl.textContent = issue.selector;
+          contentCol.appendChild(selEl);
+        }
+
+        left.appendChild(contentCol);
         row.appendChild(left);
 
-        if (issue.selector) {
+        if (issue.selector || (typeof issue.elementIndex === 'number' && issue.elementIndex >= 0)) {
           const btnHi = document.createElement('button');
           btnHi.type = 'button';
           btnHi.className = 'btn btn-ghost btn-xs';
           btnHi.textContent = tr('aud.highlight');
-          btnHi.title = issue.selector;
+          btnHi.title = issue.selector || '';
           btnHi.addEventListener('click', async () => {
-            const ok = await highlightElementOnPage(issue.selector);
-            btnHi.textContent = tr(ok ? 'aud.highlighted' : 'aud.notFound');
+            const res = await highlightElementOnPage(issue.selector, issue.elementIndex);
+            if (!res.ok) {
+              btnHi.textContent = tr('aud.notFound');
+            } else if (res.hidden) {
+              btnHi.textContent = tr('aud.hiddenInDom');
+            } else {
+              btnHi.textContent = tr('aud.highlighted');
+            }
             setTimeout(() => {
               btnHi.textContent = tr('aud.highlight');
-            }, 1500);
+            }, 1800);
           });
           row.appendChild(btnHi);
         }

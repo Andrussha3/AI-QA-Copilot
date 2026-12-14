@@ -327,37 +327,91 @@ export async function drainRecordedStepsFromPage() {
 
 export async function runPageAudit() {
   const expr = `(() => {
-    function quickSelector(el) {
+    window.__aiQaAuditNodes = [];
+
+    function escapeCss(str) {
+      if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+        return CSS.escape(str);
+      }
+      return String(str).replace(/[^a-zA-Z0-9_-]/g, '\\\\$&');
+    }
+
+    function uniqueSelector(el) {
       if (!el || el.nodeType !== 1) return '';
-      if (el.id) return '#' + el.id.replace(/[^a-zA-Z0-9_-]/g, '\\\\$&');
+      if (el.id) {
+        const byId = '#' + escapeCss(el.id);
+        if (document.querySelectorAll(byId).length === 1) return byId;
+      }
       const testId = el.getAttribute('data-testid');
-      if (testId) return '[data-testid="' + testId.replace(/"/g, '\\\\"') + '"]';
-      const tag = el.tagName.toLowerCase();
-      const cls = typeof el.className === 'string'
-        ? el.className.trim().split(/\\s+/).filter(Boolean).slice(0, 2).map((c) => '.' + c.replace(/[^a-zA-Z0-9_-]/g, '\\\\$&')).join('')
-        : '';
-      return tag + cls;
+      if (testId) {
+        const byTest = '[data-testid="' + testId.replace(/"/g, '\\\\"') + '"]';
+        if (document.querySelectorAll(byTest).length === 1) return byTest;
+      }
+
+      const parts = [];
+      let curr = el;
+      let depth = 0;
+      while (curr && curr.nodeType === 1 && depth < 6) {
+        let part = curr.tagName.toLowerCase();
+        if (curr.id) {
+          part = '#' + escapeCss(curr.id);
+          parts.unshift(part);
+          if (document.querySelectorAll(parts.join(' > ')).length === 1) {
+            return parts.join(' > ');
+          }
+        } else {
+          const cls = typeof curr.className === 'string'
+            ? curr.className.trim().split(/\\s+/).filter(Boolean).slice(0, 2).map((c) => '.' + escapeCss(c)).join('')
+            : '';
+          const parent = curr.parentElement;
+          let nth = '';
+          if (parent) {
+            const siblings = Array.from(parent.children).filter((c) => c.tagName === curr.tagName);
+            if (siblings.length > 1) {
+              nth = ':nth-of-type(' + (siblings.indexOf(curr) + 1) + ')';
+            }
+          }
+          part = part + cls + nth;
+          parts.unshift(part);
+          if (document.querySelectorAll(parts.join(' > ')).length === 1) {
+            return parts.join(' > ');
+          }
+        }
+        curr = curr.parentElement;
+        depth++;
+      }
+      return parts.join(' > ');
     }
 
     const issues = [];
-    const addIssue = (category, severity, code, detail, selector = '') => {
-      issues.push({ category, severity, code, detail, selector });
+    const addIssue = (category, severity, code, detail, el = null, params = null) => {
+      let selector = '';
+      let elementIndex = -1;
+      if (el && el.nodeType === 1) {
+        selector = uniqueSelector(el);
+        elementIndex = window.__aiQaAuditNodes.push(el) - 1;
+      } else if (typeof el === 'string') {
+        selector = el;
+      }
+      issues.push({ category, severity, code, detail, selector, elementIndex, params });
     };
 
     // --- A11Y ---
     const htmlLang = (document.documentElement.getAttribute('lang') || '').trim();
     if (!htmlLang) {
-      addIssue('a11y', 'warning', 'missing_html_lang', '<html> is missing a lang attribute', 'html');
+      addIssue('a11y', 'warning', 'missing_html_lang', '<html> is missing a lang attribute', document.documentElement);
     }
 
     const imgs = Array.from(document.querySelectorAll('img'));
     const imgsNoAlt = imgs.filter((img) => !img.hasAttribute('alt'));
     for (const img of imgsNoAlt.slice(0, 15)) {
-      addIssue('a11y', 'error', 'img_missing_alt', '<img> missing alt: ' + (img.getAttribute('src') || '(no src)').slice(0, 90), quickSelector(img));
+      const src = (img.getAttribute('src') || '').slice(0, 90);
+      addIssue('a11y', 'error', 'img_missing_alt', '<img> missing alt: ' + (src || '(no src)'), img, { src: src || '(no src)' });
     }
     const brokenImgs = imgs.filter((img) => img.complete && img.naturalWidth === 0 && img.getAttribute('src'));
     for (const img of brokenImgs.slice(0, 15)) {
-      addIssue('a11y', 'error', 'img_broken', 'Broken image (naturalWidth=0): ' + (img.getAttribute('src') || '').slice(0, 90), quickSelector(img));
+      const src = (img.getAttribute('src') || '').slice(0, 90);
+      addIssue('a11y', 'error', 'img_broken', 'Broken image (naturalWidth=0): ' + src, img, { src });
     }
 
     const buttons = Array.from(document.querySelectorAll('button, [role="button"]'));
@@ -367,7 +421,7 @@ export async function runPageAudit() {
       return !txt && !aria;
     });
     for (const b of unnamedButtons.slice(0, 15)) {
-      addIssue('a11y', 'error', 'button_no_name', 'Button without text or aria-label', quickSelector(b));
+      addIssue('a11y', 'error', 'button_no_name', 'Button without text or aria-label', b);
     }
 
     const formControls = Array.from(document.querySelectorAll('input:not([type="hidden"]):not([type="submit"]):not([type="button"]), textarea, select'));
@@ -379,19 +433,21 @@ export async function runPageAudit() {
       return !hasForLabel && !wrappedLabel && !aria;
     });
     for (const el of unlabeledInputs.slice(0, 15)) {
-      addIssue('a11y', 'warning', 'input_no_label', 'Form control without <label> or aria-label (' + (el.getAttribute('name') || el.getAttribute('placeholder') || el.tagName.toLowerCase()) + ')', quickSelector(el));
+      const field = el.getAttribute('name') || el.getAttribute('placeholder') || el.tagName.toLowerCase();
+      addIssue('a11y', 'warning', 'input_no_label', 'Form control without <label> or aria-label (' + field + ')', el, { field });
     }
 
     // Duplicate IDs
-    const idCounts = new Map();
+    const idElements = new Map();
     for (const el of document.querySelectorAll('[id]')) {
       const id = el.id;
       if (!id) continue;
-      idCounts.set(id, (idCounts.get(id) || 0) + 1);
+      if (!idElements.has(id)) idElements.set(id, []);
+      idElements.get(id).push(el);
     }
-    const dupIds = Array.from(idCounts.entries()).filter(([, c]) => c > 1);
-    for (const [id, c] of dupIds.slice(0, 15)) {
-      addIssue('a11y', 'error', 'duplicate_id', 'Duplicate id="' + id + '" (' + c + ' elements)', '#' + id.replace(/[^a-zA-Z0-9_-]/g, '\\\\$&'));
+    const dupIds = Array.from(idElements.entries()).filter(([, els]) => els.length > 1);
+    for (const [id, els] of dupIds.slice(0, 15)) {
+      addIssue('a11y', 'error', 'duplicate_id', 'Duplicate id="' + id + '" (' + els.length + ' elements)', els[0], { id, count: els.length });
     }
 
     // --- SEO ---
@@ -399,7 +455,7 @@ export async function runPageAudit() {
     if (!title) {
       addIssue('seo', 'error', 'missing_title', 'Missing <title> tag');
     } else if (title.length < 10 || title.length > 70) {
-      addIssue('seo', 'warning', 'title_length', '<title> length is ' + title.length + ' chars (recommended 10-70)');
+      addIssue('seo', 'warning', 'title_length', '<title> length is ' + title.length + ' chars (recommended 10-70)', null, { length: title.length });
     }
 
     const metaDesc = (document.querySelector('meta[name="description"]')?.getAttribute('content') || '').trim();
@@ -416,7 +472,7 @@ export async function runPageAudit() {
     if (h1s.length === 0) {
       addIssue('seo', 'warning', 'missing_h1', 'No <h1> heading found on page');
     } else if (h1s.length > 1) {
-      addIssue('seo', 'warning', 'multiple_h1', 'Multiple <h1> headings found (' + h1s.length + ')');
+      addIssue('seo', 'warning', 'multiple_h1', 'Multiple <h1> headings found (' + h1s.length + ')', h1s[0], { count: h1s.length });
     }
 
     const links = Array.from(document.querySelectorAll('a'));
@@ -425,7 +481,7 @@ export async function runPageAudit() {
       return !href || href === '#' || href.toLowerCase().startsWith('javascript:');
     });
     if (badLinks.length > 0) {
-      addIssue('seo', 'warning', 'invalid_links', badLinks.length + ' link(s) have empty, "#", or javascript: href', quickSelector(badLinks[0]));
+      addIssue('seo', 'warning', 'invalid_links', badLinks.length + ' link(s) have empty, "#", or javascript: href', badLinks[0], { count: badLinks.length });
     }
 
     // --- PERFORMANCE ---
@@ -436,13 +492,13 @@ export async function runPageAudit() {
     const loadMs = nav ? Math.round(nav.loadEventEnd) : null;
 
     if (domNodes > 1500) {
-      addIssue('perf', 'warning', 'large_dom', 'Large DOM tree: ' + domNodes + ' nodes (recommended < 1500)');
+      addIssue('perf', 'warning', 'large_dom', 'Large DOM tree: ' + domNodes + ' nodes (recommended < 1500)', null, { nodes: domNodes });
     }
     if (ttfbMs !== null && ttfbMs > 800) {
-      addIssue('perf', 'warning', 'slow_ttfb', 'Slow TTFB: ' + ttfbMs + ' ms (recommended < 800 ms)');
+      addIssue('perf', 'warning', 'slow_ttfb', 'Slow TTFB: ' + ttfbMs + ' ms (recommended < 800 ms)', null, { ms: ttfbMs });
     }
     if (loadMs !== null && loadMs > 3000) {
-      addIssue('perf', 'warning', 'slow_load', 'Slow page load: ' + loadMs + ' ms (recommended < 3000 ms)');
+      addIssue('perf', 'warning', 'slow_load', 'Slow page load: ' + loadMs + ' ms (recommended < 3000 ms)', null, { ms: loadMs });
     }
 
     return {
@@ -471,29 +527,139 @@ export async function runPageAudit() {
   return result;
 }
 
-export async function highlightElementOnPage(selector) {
-  if (!selector) return false;
-  const serialized = JSON.stringify(selector);
+export async function highlightElementOnPage(selector, elementIndex = -1) {
+  if (!selector && elementIndex < 0) return { ok: false, hidden: false };
+  const payload = JSON.stringify({ selector: selector || '', elementIndex });
   const expr = `(() => {
     try {
-      const el = document.querySelector(${serialized});
-      if (!el) return false;
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      const prevOutline = el.style.outline;
-      const prevOffset = el.style.outlineOffset;
-      el.style.outline = '3px solid #f28b82';
-      el.style.outlineOffset = '2px';
-      setTimeout(() => {
-        el.style.outline = prevOutline;
-        el.style.outlineOffset = prevOffset;
-      }, 2500);
-      return true;
+      const cfg = ${payload};
+      let el = null;
+      if (
+        typeof cfg.elementIndex === 'number' &&
+        cfg.elementIndex >= 0 &&
+        Array.isArray(window.__aiQaAuditNodes) &&
+        window.__aiQaAuditNodes[cfg.elementIndex] &&
+        window.__aiQaAuditNodes[cfg.elementIndex].isConnected
+      ) {
+        el = window.__aiQaAuditNodes[cfg.elementIndex];
+      }
+      if (!el && cfg.selector) {
+        el = document.querySelector(cfg.selector);
+      }
+      if (!el) return { ok: false, hidden: false };
+
+      // Clean up any previous overlay
+      if (window.__aiQaHighlightCleanup) {
+        try { window.__aiQaHighlightCleanup(); } catch {}
+      }
+
+      function isVisible(node) {
+        if (!node || node.nodeType !== 1) return false;
+        const style = window.getComputedStyle(node);
+        if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+          return false;
+        }
+        const rect = node.getBoundingClientRect();
+        return rect.width > 0 || rect.height > 0;
+      }
+
+      const targetVisible = isVisible(el);
+      let visualEl = el;
+      let isHidden = !targetVisible;
+
+      if (isHidden) {
+        // Log exact hidden node to DevTools Console for quick inspection
+        console.log('[AI QA Copilot] Highlighted hidden DOM element:', el);
+        let parent = el.parentElement;
+        while (parent && parent !== document.body && parent !== document.documentElement) {
+          if (isVisible(parent)) {
+            visualEl = parent;
+            break;
+          }
+          parent = parent.parentElement;
+        }
+      }
+
+      if (!isVisible(visualEl)) {
+        return { ok: true, hidden: true };
+      }
+
+      // Scroll smoothly to element (both scrollIntoView and window scroll fallback)
+      visualEl.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+      const initialRect = visualEl.getBoundingClientRect();
+      if (initialRect.top < 0 || initialRect.bottom > window.innerHeight) {
+        const targetY = Math.max(0, window.scrollY + initialRect.top - Math.round(window.innerHeight / 2) + Math.round(initialRect.height / 2));
+        window.scrollTo({ top: targetY, behavior: 'smooth' });
+      }
+
+      // Floating high-z-index highlight overlay that tracks element during smooth scroll
+      const overlay = document.createElement('div');
+      overlay.setAttribute('data-ai-qa-highlight', '1');
+      Object.assign(overlay.style, {
+        position: 'fixed',
+        zIndex: '2147483647',
+        pointerEvents: 'none',
+        border: '3px solid ' + (isHidden ? '#fdd663' : '#ff4d4f'),
+        background: isHidden ? 'rgba(253, 214, 99, 0.18)' : 'rgba(255, 77, 79, 0.18)',
+        borderRadius: '3px',
+        boxShadow: '0 0 0 2px rgba(0, 0, 0, 0.45)',
+        boxSizing: 'border-box',
+        transition: 'opacity 0.25s ease'
+      });
+
+      const badge = document.createElement('div');
+      Object.assign(badge.style, {
+        position: 'absolute',
+        top: '-22px',
+        left: '0',
+        background: isHidden ? '#fdd663' : '#ff4d4f',
+        color: isHidden ? '#1a1b1e' : '#ffffff',
+        fontFamily: 'monospace',
+        fontSize: '11px',
+        fontWeight: '600',
+        padding: '1px 6px',
+        borderRadius: '3px',
+        whiteSpace: 'nowrap',
+        maxWidth: '320px',
+        overflow: 'hidden',
+        textOverflow: 'ellipsis'
+      });
+      badge.textContent = (isHidden ? '(hidden child) ' : '') + (cfg.selector || el.tagName.toLowerCase());
+      overlay.appendChild(badge);
+      document.documentElement.appendChild(overlay);
+
+      let rafId = 0;
+      const updatePosition = () => {
+        if (!visualEl.isConnected || !overlay.isConnected) return;
+        const r = visualEl.getBoundingClientRect();
+        const pad = 2;
+        overlay.style.left = Math.max(0, r.left - pad) + 'px';
+        overlay.style.top = Math.max(0, r.top - pad) + 'px';
+        overlay.style.width = Math.max(12, r.width + pad * 2) + 'px';
+        overlay.style.height = Math.max(12, r.height + pad * 2) + 'px';
+        badge.style.top = r.top < 26 ? (Math.max(12, r.height + pad * 2) + 2) + 'px' : '-22px';
+        rafId = requestAnimationFrame(updatePosition);
+      };
+      updatePosition();
+
+      const timer = setTimeout(() => {
+        if (window.__aiQaHighlightCleanup) window.__aiQaHighlightCleanup();
+      }, 3200);
+
+      window.__aiQaHighlightCleanup = () => {
+        clearTimeout(timer);
+        if (rafId) cancelAnimationFrame(rafId);
+        if (overlay.isConnected) overlay.remove();
+        window.__aiQaHighlightCleanup = null;
+      };
+
+      return { ok: true, hidden: isHidden };
     } catch {
-      return false;
+      return { ok: false, hidden: false };
     }
   })()`;
   const { result } = await evalInInspectedWindow(expr);
-  return Boolean(result);
+  return result || { ok: false, hidden: false };
 }
 
 // ============================================================
