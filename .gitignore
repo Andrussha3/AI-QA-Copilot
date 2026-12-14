@@ -1,0 +1,21 @@
+# OS & Editor files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Chrome extension packaging artifacts & private keys
+*.crx
+*.pem
+*.zip
+
+# Secrets & local env
+.env
+.env.*
+
+# Logs & dependencies (if added later)
+*.log
+node_modules/

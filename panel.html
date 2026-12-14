@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI QA Copilot</title>
+  <link rel="stylesheet" href="panel.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- DevTools Top Tab Bar -->
+    <header class="tab-bar" role="tablist" aria-label="AI QA Copilot sections">
+      <div class="brand" title="AI QA Copilot">
+        <img src="icons/icon16.png" alt="" width="14" height="14" />
+        <span>QA Copilot</span>
+      </div>
+
+      <nav class="tabs">
+        <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="chat">
+          <span data-i18n="tab.chat">Chat &amp; Scripts</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="network">
+          <span data-i18n="tab.network">Network</span>
+          <span id="network-error-badge" class="badge badge-danger hidden">0</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="recorder">
+          <span data-i18n="tab.recorder">Recorder</span>
+          <span id="recorder-steps-badge" class="badge badge-neutral hidden">0</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="audit">
+          <span data-i18n="tab.audit">Audit</span>
+          <span id="audit-issues-badge" class="badge badge-warn hidden">0</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="snippets">
+          <span data-i18n="tab.snippets">Snippets</span>
+          <span id="snippets-count-badge" class="badge badge-neutral hidden">0</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="settings">
+          <span data-i18n="tab.settings">Settings</span>
+        </button>
+      </nav>
+
+      <div class="header-right">
+        <div class="lang-switch" role="group" data-i18n-title="header.langTitle" title="Switch interface language (EN / RU)">
+          <button type="button" class="lang-btn" data-lang="en">EN</button>
+          <button type="button" class="lang-btn" data-lang="ru">RU</button>
+        </div>
+
+        <select id="quick-profile-select" class="profile-quick-select" data-i18n-title="header.profileSelectTitle" title="Quick-switch active LLM profile"></select>
+
+        <button type="button" id="model-status-pill" class="model-pill" data-i18n-title="header.modelPillTitle" title="Click to configure LLM settings">
+          Not configured
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Panels -->
+    <main class="panels-root">
+      <!-- TAB 1: CHAT & SCRIPTS -->
+      <section id="tab-chat" class="tab-panel active" role="tabpanel">
+        <div class="subtoolbar presets-bar">
+          <div class="toolbar-group">
+            <span class="toolbar-label" data-i18n="chat.presetsLabel">Presets:</span>
+            <button type="button" class="btn btn-chip" data-preset="locator" data-i18n="chat.preset.locator" data-i18n-title="chat.preset.locatorTitle">
+              Locator for $0
+            </button>
+            <button type="button" class="btn btn-chip" data-preset="fill-form" data-i18n="chat.preset.fillForm" data-i18n-title="chat.preset.fillFormTitle">
+              Fill form
+            </button>
+            <button type="button" class="btn btn-chip" data-preset="broken-links" data-i18n="chat.preset.brokenLinks" data-i18n-title="chat.preset.brokenLinksTitle">
+              Find broken links
+            </button>
+            <button type="button" class="btn btn-chip btn-chip-danger" data-preset="explain-console" data-i18n="chat.preset.explainConsole" data-i18n-title="chat.preset.explainConsoleTitle">
+              Explain Console Errors
+            </button>
+          </div>
+          <div class="toolbar-group">
+            <button type="button" id="btn-clear-chat" class="btn btn-ghost" data-i18n="chat.clear" data-i18n-title="chat.clearTitle">
+              Clear
+            </button>
+          </div>
+        </div>
+
+        <div class="subtoolbar context-bar">
+          <label class="checkbox-label" data-i18n-title="ctx.attachElTitle">
+            <input type="checkbox" id="chk-attach-el" />
+            <span data-i18n="ctx.attachEl">Attach $0</span>
+          </label>
+          <span id="ctx-el-preview" class="ctx-pill hidden"></span>
+          <button type="button" id="btn-refresh-el" class="btn-icon" data-i18n-title="ctx.refreshElTitle">&#8635;</button>
+
+          <span class="toolbar-sep"></span>
+
+          <label class="checkbox-label" data-i18n-title="ctx.attachFormsTitle">
+            <input type="checkbox" id="chk-attach-forms" />
+            <span data-i18n="ctx.attachForms">Attach Forms</span>
+          </label>
+          <span id="ctx-forms-preview" class="ctx-pill hidden"></span>
+          <button type="button" id="btn-refresh-forms" class="btn-icon" data-i18n-title="ctx.refreshFormsTitle">&#8635;</button>
+
+          <span class="toolbar-sep"></span>
+
+          <label class="checkbox-label" data-i18n-title="ctx.attachConsoleTitle">
+            <input type="checkbox" id="chk-attach-console" />
+            <span data-i18n="ctx.attachConsole">Attach Console</span>
+          </label>
+          <span id="ctx-console-preview" class="ctx-pill">0 errors</span>
+          <button type="button" id="btn-clear-console" class="btn-icon" data-i18n-title="ctx.clearConsoleTitle">&#10005;</button>
+        </div>
+
+        <div id="chat-messages" class="chat-messages" aria-live="polite">
+          <div class="empty-state" id="chat-empty-state">
+            <div class="empty-title" data-i18n="chat.emptyTitle">AI QA Copilot Ready</div>
+            <p class="empty-desc" data-i18n="chat.emptyDesc">
+              Select an element in Elements ($0), attach page forms, use a quick preset above, or analyze failed requests from the Network tab.
+            </p>
+          </div>
+        </div>
+
+        <form id="chat-form" class="chat-composer" autocomplete="off">
+          <textarea
+            id="chat-input"
+            rows="2"
+            data-i18n-placeholder="chat.inputPlaceholder"
+            placeholder="Ask QA Copilot or request a DevTools JS script... (Enter to send, Shift+Enter for newline)"
+          ></textarea>
+          <div class="composer-actions">
+            <button type="button" id="btn-stop-chat" class="btn btn-danger hidden" data-i18n="chat.stop">Stop</button>
+            <button type="submit" id="btn-send-chat" class="btn btn-primary" data-i18n="chat.send">Send</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- TAB 2: NETWORK -->
+      <section id="tab-network" class="tab-panel" role="tabpanel">
+        <div class="subtoolbar">
+          <div class="toolbar-group">
+            <label class="checkbox-label" data-i18n-title="net.showAllTitle">
+              <input type="checkbox" id="net-show-all" />
+              <span data-i18n="net.showAll">Show All</span>
+            </label>
+            <span class="toolbar-sep"></span>
+            <input
+              type="search"
+              id="net-filter"
+              class="input-compact"
+              data-i18n-placeholder="net.filterPlaceholder"
+              placeholder="Filter URL, method, status..."
+              aria-label="Filter network requests"
+            />
+          </div>
+          <div class="toolbar-group">
+            <span id="net-stats" class="muted-text">0 errors / 0 XHR</span>
+            <button type="button" id="btn-clear-network" class="btn btn-ghost" data-i18n="net.clear">Clear</button>
+          </div>
+        </div>
+
+        <div class="network-table-wrap">
+          <table class="network-table">
+            <thead>
+              <tr>
+                <th class="col-method" data-i18n="net.col.method">Method</th>
+                <th class="col-status" data-i18n="net.col.status">Status</th>
+                <th class="col-url" data-i18n="net.col.url">URL</th>
+                <th class="col-time" data-i18n="net.col.time">Time</th>
+                <th class="col-action-wide" data-i18n="net.col.action">Action</th>
+              </tr>
+            </thead>
+            <tbody id="network-tbody"></tbody>
+          </table>
+          <div id="network-empty" class="empty-state">
+            <div class="empty-title" data-i18n="net.emptyTitle">Listening for XHR / Fetch requests</div>
+            <p class="empty-desc" data-i18n="net.emptyDesc">
+              By default, only requests with status &gt;= 400 (or failed) are shown. Enable "Show All" to inspect all XHR/Fetch traffic.
+            </p>
+          </div>
+        </div>
+
+        <!-- Inline Request Replay Drawer -->
+        <div id="network-replay-drawer" class="replay-drawer hidden">
+          <div class="replay-header">
+            <span class="replay-title" data-i18n="net.replayHeading">Request Replay &amp; Payload Editor</span>
+            <button type="button" id="btn-close-replay" class="btn btn-ghost btn-xs" data-i18n="net.replayClose">Close</button>
+          </div>
+          <form id="replay-form" class="replay-form" autocomplete="off">
+            <div class="replay-top-row">
+              <select id="replay-method" class="replay-method-select">
+                <option value="GET">GET</option>
+                <option value="POST">POST</option>
+                <option value="PUT">PUT</option>
+                <option value="PATCH">PATCH</option>
+                <option value="DELETE">DELETE</option>
+                <option value="HEAD">HEAD</option>
+                <option value="OPTIONS">OPTIONS</option>
+              </select>
+              <input type="url" id="replay-url" class="replay-url-input" required />
+            </div>
+            <div class="replay-grid">
+              <div class="form-row">
+                <label for="replay-headers" data-i18n="net.replayHeaders">Headers (JSON)</label>
+                <textarea id="replay-headers" class="mono-textarea" rows="3"></textarea>
+              </div>
+              <div class="form-row">
+                <label for="replay-body" data-i18n="net.replayBody">Request Body</label>
+                <textarea id="replay-body" class="mono-textarea" rows="3"></textarea>
+              </div>
+            </div>
+            <div class="replay-actions">
+              <label class="checkbox-label">
+                <input type="checkbox" id="replay-in-page" checked />
+                <span data-i18n="net.replayInPage">Run in page context (with session cookies)</span>
+              </label>
+              <div class="toolbar-group">
+                <button type="submit" id="btn-send-replay" class="btn btn-primary btn-xs" data-i18n="net.replaySend">Send Replay</button>
+                <button type="button" id="btn-analyze-replay" class="btn btn-secondary btn-xs hidden" data-i18n="net.replayAnalyze">Analyze Replay with AI</button>
+              </div>
+            </div>
+            <div id="replay-output" class="replay-output hidden"></div>
+          </form>
+        </div>
+      </section>
+
+      <!-- TAB 3: RECORDER -->
+      <section id="tab-recorder" class="tab-panel" role="tabpanel">
+        <div class="subtoolbar">
+          <div class="toolbar-group">
+            <button type="button" id="btn-toggle-record" class="btn btn-danger" data-i18n="rec.start">Start Recording</button>
+            <span id="rec-live-indicator" class="rec-live hidden">
+              <span class="rec-dot"></span>
+              <span data-i18n="rec.recording">Recording...</span>
+            </span>
+            <span id="rec-steps-summary" class="muted-text">0 recorded steps</span>
+          </div>
+          <div class="toolbar-group">
+            <span class="toolbar-label" data-i18n="rec.frameworkLabel">Framework:</span>
+            <select id="rec-framework" class="select-compact">
+              <option value="Playwright (TypeScript)">Playwright (TS)</option>
+              <option value="Cypress (JavaScript)">Cypress (JS)</option>
+              <option value="Selenium (Python)">Selenium (Python)</option>
+            </select>
+            <button type="button" id="btn-generate-test" class="btn btn-primary" data-i18n="rec.generateBtn">Generate Test with AI</button>
+            <button type="button" id="btn-clear-recorder" class="btn btn-ghost" data-i18n="rec.clear">Clear</button>
+          </div>
+        </div>
+
+        <div id="recorder-steps-list" class="recorder-steps-list">
+          <div class="empty-state" id="recorder-empty">
+            <div class="empty-title" data-i18n="rec.emptyTitle">Action Recorder &amp; Auto-Test Generator</div>
+            <p class="empty-desc" data-i18n="rec.emptyDesc">
+              Click "Start Recording", interact with the inspected page (clicks, typing, selects, submits), then generate a ready-to-run Playwright, Cypress, or Selenium test.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: AUDIT -->
+      <section id="tab-audit" class="tab-panel" role="tabpanel">
+        <div class="subtoolbar">
+          <div class="toolbar-group">
+            <button type="button" id="btn-run-audit" class="btn btn-primary" data-i18n="aud.runBtn">Run Audit</button>
+            <span id="audit-summary-text" class="muted-text"></span>
+          </div>
+          <div class="toolbar-group">
+            <button type="button" id="btn-analyze-audit" class="btn btn-secondary hidden" data-i18n="aud.analyzeBtn">Analyze with AI</button>
+          </div>
+        </div>
+
+        <div id="audit-metrics-bar" class="audit-metrics hidden"></div>
+
+        <div id="audit-results" class="audit-results">
+          <div class="empty-state" id="audit-empty">
+            <div class="empty-title" data-i18n="aud.emptyTitle">Accessibility, SEO &amp; Performance Audit</div>
+            <p class="empty-desc" data-i18n="aud.emptyDesc">
+              Run an instant check on the current page for missing alt attributes, broken images, unnamed buttons, unlabeled inputs, duplicate IDs, SEO meta tags, invalid links, DOM size, and slow XHR requests (&gt;1s).
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: SNIPPETS -->
+      <section id="tab-snippets" class="tab-panel" role="tabpanel">
+        <div class="subtoolbar">
+          <div class="toolbar-group">
+            <span id="snippets-summary" class="muted-text">0 saved snippets</span>
+          </div>
+          <div class="toolbar-group">
+            <button type="button" id="btn-toggle-new-snippet" class="btn btn-primary" data-i18n="snip.newBtn">+ New Snippet</button>
+          </div>
+        </div>
+
+        <form id="new-snippet-form" class="snippet-editor hidden" autocomplete="off">
+          <div class="form-row">
+            <label for="snippet-title-input" data-i18n="snip.nameLabel">Snippet Name</label>
+            <input type="text" id="snippet-title-input" data-i18n-placeholder="snip.namePlaceholder" placeholder="e.g. Highlight elements missing data-testid" required />
+          </div>
+          <div class="form-row">
+            <label for="snippet-code-input" data-i18n="snip.codeLabel">JavaScript Code</label>
+            <textarea id="snippet-code-input" class="mono-textarea" rows="5" placeholder="document.querySelectorAll('a').length" required></textarea>
+          </div>
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary" data-i18n="snip.saveBtn">Save Snippet</button>
+            <button type="button" id="btn-cancel-new-snippet" class="btn btn-ghost" data-i18n="snip.cancelBtn">Cancel</button>
+          </div>
+        </form>
+
+        <div id="snippets-list" class="snippets-list"></div>
+      </section>
+
+      <!-- TAB 6: SETTINGS -->
+      <section id="tab-settings" class="tab-panel" role="tabpanel">
+        <div class="settings-container">
+          <form id="settings-form" class="settings-form" autocomplete="off">
+            <div class="settings-heading" data-i18n="set.heading">LLM Profiles &amp; Interface Configuration</div>
+
+            <div class="form-row">
+              <label for="setting-language" data-i18n="set.languageLabel">Interface Language</label>
+              <select id="setting-language">
+                <option value="en">English (EN)</option>
+                <option value="ru">Русский (RU)</option>
+              </select>
+            </div>
+
+            <div class="form-row">
+              <label for="setting-profile-select" data-i18n="set.profileLabel">LLM Profile</label>
+              <div class="input-with-btn">
+                <select id="setting-profile-select"></select>
+                <button type="button" id="btn-new-profile" class="btn btn-secondary" data-i18n="set.newProfile">+ New Profile</button>
+                <button type="button" id="btn-delete-profile" class="btn btn-danger" data-i18n="set.deleteProfile">Delete</button>
+              </div>
+            </div>
+
+            <div class="form-row">
+              <label for="setting-profile-name" data-i18n="set.profileNameLabel">Profile Name</label>
+              <input type="text" id="setting-profile-name" data-i18n-placeholder="set.profileNamePlaceholder" placeholder="e.g. Gemini Fast, OpenRouter Claude, Local Ollama" required />
+            </div>
+
+            <div class="form-row">
+              <label for="setting-provider" data-i18n="set.providerLabel">Provider</label>
+              <select id="setting-provider">
+                <option value="openai" data-i18n="set.provider.openai">OpenAI-compatible endpoint</option>
+                <option value="openrouter" data-i18n="set.provider.openrouter">OpenRouter (sk-or-...)</option>
+                <option value="gemini" data-i18n="set.provider.gemini">Gemini API</option>
+                <option value="ollama" data-i18n="set.provider.ollama">Local Ollama</option>
+              </select>
+            </div>
+
+            <div class="form-row">
+              <label for="setting-base-url" data-i18n="set.baseUrlLabel">Base URL</label>
+              <input type="url" id="setting-base-url" placeholder="https://api.openai.com/v1" required />
+              <div id="hint-base-url" class="field-hint"></div>
+            </div>
+
+            <div class="form-row">
+              <label for="setting-model" data-i18n="set.modelLabel">Model Name</label>
+              <div class="input-with-btn">
+                <input type="text" id="setting-model" placeholder="gpt-4o-mini" required />
+                <button type="button" id="btn-fetch-openrouter-models" class="btn btn-secondary hidden" data-i18n="set.fetchModels">Load Models</button>
+              </div>
+              <datalist id="openrouter-models-list"></datalist>
+              <div id="hint-model" class="field-hint"></div>
+            </div>
+
+            <div class="form-row">
+              <label for="setting-api-key" data-i18n="set.apiKeyLabel">API Key</label>
+              <div class="input-with-btn">
+                <input type="password" id="setting-api-key" autocomplete="new-password" spellcheck="false" placeholder="sk-... (optional for local Ollama)" />
+                <button type="button" id="btn-toggle-key" class="btn btn-ghost" data-i18n="set.showKey">Show</button>
+              </div>
+              <div class="field-hint" data-i18n="set.apiKeyHint">Stored locally in Chrome extension storage (chrome.storage.local).</div>
+            </div>
+
+            <div class="form-actions">
+              <button type="submit" id="btn-save-settings" class="btn btn-primary" data-i18n="set.saveBtn">Save Settings</button>
+              <button type="button" id="btn-test-connection" class="btn btn-secondary" data-i18n="set.testBtn">Test Connection</button>
+              <button type="button" id="btn-reset-settings" class="btn btn-ghost" data-i18n="set.resetBtn">Reset Provider Defaults</button>
+            </div>
+
+            <div id="settings-status" class="status-banner hidden" role="status"></div>
+          </form>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script type="module" src="panel.js"></script>
+</body>
+</html>
